@@ -45,6 +45,8 @@ RAW_FIELDS = [
     "tpex_mv", "tpex_amt", "tpex_lots_sum", "tpex_lots_total", "tpex_missing_px",
 ]
 
+TPEX_DOWN = False  # 櫃買中心擋 GitHub Actions IP（403/522）時，本次執行就不再嘗試
+
 session = requests.Session()
 session.headers.update(UA)
 
@@ -68,7 +70,7 @@ def is_stock(code):
     return bool(code) and not code.startswith("0")
 
 
-def get_json(url, sleep, tries=5):
+def get_json(url, sleep, tries=5, backoff=20):
     for i in range(tries):
         try:
             r = session.get(url, timeout=30)
@@ -79,7 +81,7 @@ def get_json(url, sleep, tries=5):
         except Exception as e:  # noqa: BLE001
             print(f"  {type(e).__name__} {url}: {e}", file=sys.stderr)
             time.sleep(sleep)
-        time.sleep(20 * (i + 1))  # 被限流時退避
+        time.sleep(backoff * (i + 1))  # 被限流時退避
     raise RuntimeError(f"failed after {tries} tries: {url}")
 
 
@@ -141,8 +143,20 @@ def twse_day(d, last_px):
 
 # ---------- TPEx ----------
 def tpex_day(d, last_px):
+    global TPEX_DOWN
+    if TPEX_DOWN:
+        return None
+    try:
+        return _tpex_day(d, last_px)
+    except RuntimeError as e:
+        TPEX_DOWN = True
+        print(f"  櫃買中心無法連線，本次略過上櫃：{e}", file=sys.stderr)
+        return None
+
+
+def _tpex_day(d, last_px):
     ds = d.strftime("%Y/%m/%d")
-    m = get_json(f"{TPEX}/www/zh-tw/margin/balance?date={ds}&response=json", TPEX_SLEEP)
+    m = get_json(f"{TPEX}/www/zh-tw/margin/balance?date={ds}&response=json", TPEX_SLEEP, tries=2, backoff=5)
     det_t, det_f = find_table(m, ["代號", "資餘額"])
     if not det_t:
         return None
@@ -157,7 +171,7 @@ def tpex_day(d, last_px):
         return None
     bal_i = det_f.index("資餘額")
 
-    p = get_json(f"{TPEX}/www/zh-tw/afterTrading/otc?date={ds}&type=EW&response=json", TPEX_SLEEP)
+    p = get_json(f"{TPEX}/www/zh-tw/afterTrading/otc?date={ds}&type=EW&response=json", TPEX_SLEEP, tries=2, backoff=5)
     px_t, px_f = find_table(p, ["代號", "收盤"])
     if px_t:
         ci = px_f.index("收盤")
@@ -227,7 +241,7 @@ def fetch_range(start, end, rows, flush_year=None):
             a = twse_day(d, twse_px)
             if a:
                 b = tpex_day(d, tpex_px) or {}
-                row = {"date": d.isoformat(), **a, **b}
+                row = {**rows.get(d.isoformat(), {}), "date": d.isoformat(), **a, **b}  # 上櫃抓不到時保留舊值
                 rows[row["date"]] = row
                 n += 1
                 r = a["twse_mv"] / a["twse_amt"] * 100
