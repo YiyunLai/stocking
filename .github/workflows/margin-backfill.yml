@@ -70,5 +70,6 @@ jobs:
           git add data/margin docs/margin
           git diff --staged --quiet && exit 0
           git commit -m "margin ratio backfill"
-          git pull --rebase
+          git fetch origin main
+          git rebase -X theirs origin/main   # 衝突時以本次產生的資料為準（data/docs 由程式重建）
           git push
