@@ -1,0 +1,398 @@
+"""
+大盤融資維持率（民間口徑重算）＋ 證交所官方全市場擔保維持率
+
+民間口徑（同財經M平方）：
+    融資維持率 = Σ(個股融資餘額張數 × 1000 × 收盤價，不含 ETF/基金) ÷ 融資餘額金額
+官方口徑：
+    證交所臺股儀表板 BFIJ3U.keepRate（整戶：融資+融券+抵繳，上市+上櫃），2026-08-03 起
+
+資料來源（全部第一手官方）：
+    TWSE  MI_MARGN（逐檔融資餘額＋融資金額合計）、MI_INDEX（收盤價）、BFIJ3U（官方維持率）
+    TPEx  margin/balance（逐檔融資餘額＋融資金合計）、afterTrading/otc（收盤價）
+
+用法：
+    python scanner/margin_ratio.py backfill --year 2008     # 補一整年 → data/margin/raw/2008.csv
+    python scanner/margin_ratio.py update --days 10         # 重抓最近 N 天（併入當年檔）
+    python scanner/margin_ratio.py official                 # 官方維持率增量更新
+    python scanner/margin_ratio.py build                    # 合併 → docs/margin/
+"""
+import argparse
+import csv
+import datetime as dt
+import json
+import os
+import sys
+import time
+
+import requests
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+RAW_DIR = os.path.join(ROOT, "data", "margin", "raw")
+OFFICIAL_CSV = os.path.join(ROOT, "data", "margin", "official.csv")
+OUT_DIR = os.path.join(ROOT, "docs", "margin")
+
+TWSE = "https://www.twse.com.tw"
+TPEX = "https://www.tpex.org.tw"
+OFFICIAL_START = dt.date(2026, 8, 3)
+
+UA = {"User-Agent": "Mozilla/5.0 (stocking margin-ratio research)"}
+TWSE_SLEEP = 3.2   # 證交所約每 5 秒 3 次上限，超過會封 IP
+TPEX_SLEEP = 1.5
+
+RAW_FIELDS = [
+    "date",
+    "twse_mv", "twse_amt", "twse_lots_sum", "twse_lots_total", "twse_missing_px",
+    "tpex_mv", "tpex_amt", "tpex_lots_sum", "tpex_lots_total", "tpex_missing_px",
+]
+
+session = requests.Session()
+session.headers.update(UA)
+
+
+# ---------- helpers ----------
+def num(s):
+    if s is None:
+        return None
+    s = str(s).replace(",", "").strip()
+    if s in ("", "--", "---", "----", "X", "除權息"):
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def is_stock(code):
+    """排除 ETF/基金/受益憑證（代號 0 開頭），只留普通股與特別股。"""
+    code = code.strip()
+    return bool(code) and not code.startswith("0")
+
+
+def get_json(url, sleep, tries=5):
+    for i in range(tries):
+        try:
+            r = session.get(url, timeout=30)
+            time.sleep(sleep)
+            if r.status_code == 200:
+                return r.json()
+            print(f"  HTTP {r.status_code} {url}", file=sys.stderr)
+        except Exception as e:  # noqa: BLE001
+            print(f"  {type(e).__name__} {url}: {e}", file=sys.stderr)
+            time.sleep(sleep)
+        time.sleep(20 * (i + 1))  # 被限流時退避
+    raise RuntimeError(f"failed after {tries} tries: {url}")
+
+
+def find_table(j, must_have):
+    for t in j.get("tables") or []:
+        f = [x.strip() for x in (t.get("fields") or [])]
+        if all(m in f for m in must_have) and t.get("data"):
+            return t, f
+    return None, None
+
+
+# ---------- TWSE ----------
+def twse_day(d, last_px):
+    ymd = d.strftime("%Y%m%d")
+    m = get_json(f"{TWSE}/rwd/zh/marginTrading/MI_MARGN?date={ymd}&selectType=ALL&response=json", TWSE_SLEEP)
+    if str(m.get("stat")).upper() != "OK":
+        return None  # 休市
+    stat_t, _ = find_table(m, ["項目", "今日餘額"])
+    det_t, det_f = find_table(m, ["代號", "今日餘額"])
+    if not stat_t or not det_t:
+        return None
+    amt = lots_total = None
+    for row in stat_t["data"]:
+        if row[0].startswith("融資金額"):
+            amt = num(row[5]) * 1000
+        elif row[0].startswith("融資("):
+            lots_total = num(row[5])
+    if not amt:
+        return None
+    bal_i = det_f.index("今日餘額")  # 第一個 今日餘額 = 融資
+
+    p = get_json(f"{TWSE}/rwd/zh/afterTrading/MI_INDEX?date={ymd}&type=ALLBUT0999&response=json", TWSE_SLEEP)
+    px_t, px_f = find_table(p, ["證券代號", "收盤價"])
+    if not px_t:
+        raise RuntimeError(f"TWSE MI_INDEX 無收盤價表 {ymd}")
+    ci, bi = px_f.index("收盤價"), px_f.index("最後揭示買價")
+    for row in px_t["data"]:
+        c = row[0].strip()
+        v = num(row[ci]) or num(row[bi])  # 當日無成交 → 最後揭示買價
+        if v:
+            last_px[c] = v
+
+    mv = lots_sum = 0.0
+    missing = 0
+    for row in det_t["data"]:
+        code = row[0].strip()
+        lots = num(row[bal_i]) or 0
+        lots_sum += lots
+        if not is_stock(code) or lots == 0:
+            continue
+        px = last_px.get(code)
+        if px is None:
+            missing += 1
+            continue
+        mv += lots * 1000 * px
+    return dict(twse_mv=round(mv), twse_amt=round(amt), twse_lots_sum=int(lots_sum),
+                twse_lots_total=int(lots_total or 0), twse_missing_px=missing)
+
+
+# ---------- TPEx ----------
+def tpex_day(d, last_px):
+    ds = d.strftime("%Y/%m/%d")
+    m = get_json(f"{TPEX}/www/zh-tw/margin/balance?date={ds}&response=json", TPEX_SLEEP)
+    det_t, det_f = find_table(m, ["代號", "資餘額"])
+    if not det_t:
+        return None
+    amt = lots_total = None
+    for row in det_t.get("summary") or []:
+        label = (row[1] or "").strip()
+        if label.startswith("融資金"):
+            amt = num(row[6]) * 1000
+        elif label.startswith("合計(張)"):
+            lots_total = num(row[6])
+    if not amt:
+        return None
+    bal_i = det_f.index("資餘額")
+
+    p = get_json(f"{TPEX}/www/zh-tw/afterTrading/otc?date={ds}&type=EW&response=json", TPEX_SLEEP)
+    px_t, px_f = find_table(p, ["代號", "收盤"])
+    if px_t:
+        ci = px_f.index("收盤")
+        bi = px_f.index("最後買價") if "最後買價" in px_f else ci
+        for row in px_t["data"]:
+            v = num(row[ci]) or num(row[bi])
+            if v:
+                last_px[row[0].strip()] = v
+
+    mv = lots_sum = 0.0
+    missing = 0
+    for row in det_t["data"]:
+        code = row[0].strip()
+        lots = num(row[bal_i]) or 0
+        lots_sum += lots
+        if not is_stock(code) or lots == 0:
+            continue
+        px = last_px.get(code)
+        if px is None:
+            missing += 1
+            continue
+        mv += lots * 1000 * px
+    return dict(tpex_mv=round(mv), tpex_amt=round(amt), tpex_lots_sum=int(lots_sum),
+                tpex_lots_total=int(lots_total or 0), tpex_missing_px=missing)
+
+
+# ---------- raw files ----------
+def raw_path(year):
+    return os.path.join(RAW_DIR, f"{year}.csv")
+
+
+def read_raw(year):
+    p = raw_path(year)
+    if not os.path.exists(p):
+        return {}
+    with open(p, newline="", encoding="utf-8") as f:
+        return {r["date"]: r for r in csv.DictReader(f)}
+
+
+def write_raw(year, rows):
+    os.makedirs(RAW_DIR, exist_ok=True)
+    with open(raw_path(year), "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=RAW_FIELDS)
+        w.writeheader()
+        for k in sorted(rows):
+            w.writerow({x: rows[k].get(x, "") for x in RAW_FIELDS})
+
+
+def fetch_range(start, end, rows, flush_year=None):
+    twse_px, tpex_px = {}, {}
+    # 先抓起始日前 7 天的收盤價墊底，避免年初停牌股缺價
+    warm = start - dt.timedelta(days=7)
+    d = warm
+    while d < start:
+        if d.weekday() < 5:
+            try:
+                twse_day(d, twse_px)
+                tpex_day(d, tpex_px)
+            except Exception as e:  # noqa: BLE001
+                print(f"  warm-up {d}: {e}", file=sys.stderr)
+        d += dt.timedelta(days=1)
+
+    d = start
+    n = 0
+    while d <= end:
+        if d.weekday() < 5:
+            a = twse_day(d, twse_px)
+            if a:
+                b = tpex_day(d, tpex_px) or {}
+                row = {"date": d.isoformat(), **a, **b}
+                rows[row["date"]] = row
+                n += 1
+                r = a["twse_mv"] / a["twse_amt"] * 100
+                print(f"{d} 上市 {r:6.2f}%  張數核對 {a['twse_lots_sum']}/{a['twse_lots_total']}  缺價 {a['twse_missing_px']}")
+                if flush_year and n % 20 == 0:
+                    write_raw(flush_year, rows)
+        d += dt.timedelta(days=1)
+    return rows
+
+
+def cmd_backfill(year):
+    start = dt.date(year, 1, 1)
+    end = min(dt.date(year, 12, 31), dt.date.today())
+    rows = read_raw(year)
+    done = {dt.date.fromisoformat(k) for k in rows}
+    if done:
+        start = max(done) + dt.timedelta(days=1)
+    if start > end:
+        print(f"{year} 已完成")
+        return
+    fetch_range(start, end, rows, flush_year=year)
+    write_raw(year, rows)
+
+
+def cmd_update(days):
+    end = dt.date.today()
+    start = end - dt.timedelta(days=days)
+    for y in sorted({start.year, end.year}):
+        rows = read_raw(y)
+        s, e = max(start, dt.date(y, 1, 1)), min(end, dt.date(y, 12, 31))
+        fetch_range(s, e, rows)
+        write_raw(y, rows)
+
+
+# ---------- official ----------
+def cmd_official():
+    rows = {}
+    if os.path.exists(OFFICIAL_CSV):
+        with open(OFFICIAL_CSV, newline="", encoding="utf-8") as f:
+            rows = {r["date"]: r for r in csv.DictReader(f)}
+    d = max([dt.date.fromisoformat(k) for k in rows] or [OFFICIAL_START - dt.timedelta(days=1)]) + dt.timedelta(days=1)
+    today = dt.date.today()
+    while d <= today:
+        if d.weekday() < 5:
+            j = get_json(f"{TWSE}/rwd/zh/marginTrading/BFIJ3U?response=json&date={d:%Y%m%d}", TWSE_SLEEP)
+            if str(j.get("stat")).upper() == "OK" and j.get("keepRate") is not None:
+                rows[d.isoformat()] = {"date": d.isoformat(), "keep_rate": j["keepRate"],
+                                       "crd_amt": j.get("crdAmt", ""), "call_acc": j.get("callAccNum", ""),
+                                       "call_amt": j.get("callAmt", ""), "exe_acc": j.get("exeAccNum", ""),
+                                       "exe_amt": j.get("exeAmt", "")}
+                print(f"{d} 官方 {j['keepRate']}%")
+        d += dt.timedelta(days=1)
+    os.makedirs(os.path.dirname(OFFICIAL_CSV), exist_ok=True)
+    fields = ["date", "keep_rate", "crd_amt", "call_acc", "call_amt", "exe_acc", "exe_amt"]
+    with open(OFFICIAL_CSV, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=fields)
+        w.writeheader()
+        for k in sorted(rows):
+            w.writerow(rows[k])
+
+
+# ---------- build ----------
+def fnum(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+def cmd_build():
+    raw = {}
+    if os.path.isdir(RAW_DIR):
+        for fn in sorted(os.listdir(RAW_DIR)):
+            if fn.endswith(".csv"):
+                raw.update(read_raw(int(fn[:4])))
+    official = {}
+    if os.path.exists(OFFICIAL_CSV):
+        with open(OFFICIAL_CSV, newline="", encoding="utf-8") as f:
+            official = {r["date"]: fnum(r["keep_rate"]) for r in csv.DictReader(f)}
+
+    out, warn = [], []
+    for k in sorted(set(raw) | set(official)):
+        r = raw.get(k, {})
+        tm, ta = fnum(r.get("twse_mv")), fnum(r.get("twse_amt"))
+        om, oa = fnum(r.get("tpex_mv")), fnum(r.get("tpex_amt"))
+        twse = tm / ta * 100 if tm and ta else None
+        tpex = om / oa * 100 if om and oa else None
+        allm = (tm + om) / (ta + oa) * 100 if tm and ta and om and oa else None
+        for mk in ("twse", "tpex"):
+            s, t = fnum(r.get(f"{mk}_lots_sum")), fnum(r.get(f"{mk}_lots_total"))
+            if s and t and abs(s - t) / t > 0.001:
+                warn.append(f"{k} {mk} 逐檔張數合計 {s:.0f} ≠ 官方合計 {t:.0f}")
+        out.append({"date": k,
+                    "twse_ratio": round(twse, 2) if twse else "",
+                    "tpex_ratio": round(tpex, 2) if tpex else "",
+                    "market_ratio": round(allm, 2) if allm else "",
+                    "official_keep_rate": official.get(k) or "",
+                    "twse_margin_amt": r.get("twse_amt", ""),
+                    "tpex_margin_amt": r.get("tpex_amt", "")})
+
+    os.makedirs(OUT_DIR, exist_ok=True)
+    with open(os.path.join(OUT_DIR, "margin_ratio.csv"), "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.DictWriter(f, fieldnames=list(out[0].keys()) if out else ["date"])
+        w.writeheader()
+        w.writerows(out)
+    with open(os.path.join(OUT_DIR, "check.txt"), "w", encoding="utf-8") as f:
+        f.write(f"核對異常 {len(warn)} 筆（逐檔融資張數合計 vs 官方合計，容許 0.1%）\n")
+        f.write("\n".join(warn))
+    with open(os.path.join(OUT_DIR, "index.html"), "w", encoding="utf-8") as f:
+        f.write(PAGE.replace("__DATA__", json.dumps(out, ensure_ascii=False)).replace("__NWARN__", str(len(warn))))
+    print(f"build: {len(out)} 天，核對異常 {len(warn)} 筆")
+
+
+PAGE = r"""<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>大盤融資維持率</title>
+<script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
+<style>body{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;background:#f5f5f5;color:#111827;margin:0}
+.wrap{max-width:1100px;margin:auto;padding:28px 16px}.card{background:#fff;border:1px solid #e5e7eb;border-radius:16px;padding:18px;margin-bottom:14px}
+.kpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}.k b{display:block;font-size:26px}.k span{color:#6b7280;font-size:13px}
+#c{height:520px}.note{color:#6b7280;font-size:13px;line-height:1.7}a{color:#2563eb}</style></head><body><div class="wrap">
+<p><a href="../index.html">← 回首頁</a></p><h1>大盤融資維持率</h1>
+<div class="card kpi" id="kpi"></div>
+<div class="card"><div id="c"></div></div>
+<div class="card note">
+<b>兩條口徑不同，不能直接比大小：</b><br>
+・<b>民間口徑（重算）</b>＝Σ（個股融資餘額張數×1000×收盤價，不含ETF/基金）÷ 融資餘額金額。與財經M平方、CMoney 停更前的「大盤融資維持率」同一算法。逐檔資料取自證交所 MI_MARGN / MI_INDEX、櫃買中心融資融券餘額 / 收盤行情。<br>
+・<b>證交所官方</b>＝臺股儀表板「全市場擔保維持率」（整戶：融資＋融券＋抵繳，上市＋上櫃），2026-08-03 起才有。<br>
+・急跌時民間口徑通常比官方低 20–30 個百分點；130% 為個別帳戶追繳線，不等於大盤會全面斷頭。<br>
+・資料核對：逐檔融資張數加總 vs 官方合計，異常 __NWARN__ 筆（<a href="check.txt">明細</a>）。<a href="margin_ratio.csv">下載 CSV</a>
+</div></div>
+<script>
+const D=__DATA__;const x=D.map(r=>r.date);const v=k=>D.map(r=>r[k]===""?null:r[k]);
+const last=k=>{for(let i=D.length-1;i>=0;i--)if(D[i][k]!=="")return [D[i][k],D[i].date];return ["—",""]};
+const kp=[["twse_ratio","上市（民間口徑）"],["tpex_ratio","上櫃（民間口徑）"],["market_ratio","上市＋上櫃（民間口徑）"],["official_keep_rate","證交所官方整戶"]];
+document.getElementById("kpi").innerHTML=kp.map(([k,n])=>{const [a,d]=last(k);return `<div class="k"><span>${n}</span><b>${a}${a==="—"?"":"%"}</b><span>${d}</span></div>`}).join("");
+const ch=echarts.init(document.getElementById("c"));
+ch.setOption({tooltip:{trigger:"axis",valueFormatter:x=>x==null?"—":x+"%"},legend:{top:0},grid:{left:50,right:20,top:40,bottom:70},
+xAxis:{type:"category",data:x},yAxis:{type:"value",scale:true,axisLabel:{formatter:"{value}%"}},
+dataZoom:[{type:"inside"},{type:"slider"}],
+series:[{name:"上市（民間）",type:"line",data:v("twse_ratio"),showSymbol:false,lineStyle:{width:1.4},
+  markLine:{silent:true,symbol:"none",data:[{yAxis:130,label:{formatter:"130% 追繳線"},lineStyle:{color:"#dc2626",type:"dashed"}},{yAxis:166,label:{formatter:"166% 原始"},lineStyle:{color:"#9ca3af",type:"dashed"}}]}},
+ {name:"上櫃（民間）",type:"line",data:v("tpex_ratio"),showSymbol:false,lineStyle:{width:1}},
+ {name:"上市＋上櫃（民間）",type:"line",data:v("market_ratio"),showSymbol:false,lineStyle:{width:1}},
+ {name:"證交所官方整戶",type:"line",data:v("official_keep_rate"),showSymbol:false,connectNulls:true,lineStyle:{width:2.4,color:"#111827"}}]});
+addEventListener("resize",()=>ch.resize());
+</script></body></html>"""
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    b = sub.add_parser("backfill"); b.add_argument("--year", type=int, required=True)
+    u = sub.add_parser("update"); u.add_argument("--days", type=int, default=10)
+    sub.add_parser("official")
+    sub.add_parser("build")
+    a = ap.parse_args()
+    if a.cmd == "backfill":
+        cmd_backfill(a.year)
+    elif a.cmd == "update":
+        cmd_update(a.days)
+    elif a.cmd == "official":
+        cmd_official()
+    else:
+        cmd_build()
+
+
+if __name__ == "__main__":
+    main()

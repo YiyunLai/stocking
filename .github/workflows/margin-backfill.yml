@@ -1,0 +1,74 @@
+name: margin ratio backfill (一次性補 20 年)
+
+on:
+  workflow_dispatch:
+    inputs:
+      from_year:
+        description: "起始年"
+        default: "2006"
+      to_year:
+        description: "結束年"
+        default: "2026"
+
+permissions:
+  contents: write
+
+jobs:
+  years:
+    runs-on: ubuntu-latest
+    outputs:
+      list: ${{ steps.y.outputs.list }}
+    steps:
+      - id: y
+        run: |
+          python3 -c "import json;print('list='+json.dumps(list(range(int('${{ inputs.from_year }}'),int('${{ inputs.to_year }}')+1))))" >> "$GITHUB_OUTPUT"
+
+  fetch:
+    needs: years
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 4          # 對證交所友善，避免被封 IP
+      matrix:
+        year: ${{ fromJson(needs.years.outputs.list) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install requests
+      - run: python scanner/margin_ratio.py backfill --year ${{ matrix.year }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: margin-${{ matrix.year }}
+          path: data/margin/raw/${{ matrix.year }}.csv
+          if-no-files-found: warn
+
+  build:
+    needs: fetch
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install requests
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: margin-*
+          path: data/margin/raw
+          merge-multiple: true
+      - run: python scanner/margin_ratio.py official
+      - run: python scanner/margin_ratio.py build
+      - name: commit
+        run: |
+          git config user.name bot
+          git config user.email bot@example.com
+          git add data/margin docs/margin
+          git diff --staged --quiet && exit 0
+          git commit -m "margin ratio backfill"
+          git pull --rebase
+          git push
