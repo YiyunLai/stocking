@@ -395,6 +395,18 @@ def cmd_build():
     if os.path.exists(TAIEX_CSV):
         with open(TAIEX_CSV, newline="", encoding="utf-8") as f:
             taiex = {r["date"]: fnum(r["taiex"]) for r in csv.DictReader(f)}
+    sox_days, sox_vals = [], []
+    if os.path.exists(SOX_CSV):
+        with open(SOX_CSV, newline="", encoding="utf-8") as f:
+            for r in csv.DictReader(f):
+                sox_days.append(r["date"]); sox_vals.append(fnum(r["sox"]))
+
+    import bisect
+
+    def sox_before(k):
+        """台股 k 日開盤前最近一次收盤的費半（美國日期 < k）。"""
+        i = bisect.bisect_left(sox_days, k) - 1
+        return sox_vals[i] if i >= 0 else None
 
     out, warn = [], []
     for k in sorted(set(raw) | set(official)):
@@ -414,6 +426,7 @@ def cmd_build():
                     "market_ratio": round(allm, 2) if allm else "",
                     "official_keep_rate": official.get(k) or "",
                     "taiex": taiex.get(k) or "",
+                    "sox": (sox_before(k) or "") if sox_days and taiex.get(k) else "",
                     "twse_margin_amt": r.get("twse_amt", ""),
                     "tpex_margin_amt": r.get("tpex_amt", "")})
 
@@ -438,7 +451,7 @@ PAGE = r"""<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta
 .kpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}.k b{display:block;font-size:24px}.k span{color:#6b7280;font-size:13px}
 .btns button{border:1px solid #d1d5db;background:#fff;border-radius:999px;padding:4px 12px;margin:0 4px 8px 0;cursor:pointer}.btns button.on{background:#111827;color:#fff}
 .ctl{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;margin-bottom:12px;font-size:14px}.ctl input{width:64px;padding:4px;border:1px solid #d1d5db;border-radius:8px}.ctl select{padding:4px;border:1px solid #d1d5db;border-radius:8px}
-#bt_go{background:#111827;color:#fff;border:0;border-radius:999px;padding:6px 18px;cursor:pointer}
+#sx_go,#bt_go{background:#111827;color:#fff;border:0;border-radius:999px;padding:6px 18px;cursor:pointer}
 .tw{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:13px}th,td{padding:6px 8px;border-bottom:1px solid #f0f0f0;text-align:right;white-space:nowrap}th{color:#6b7280;font-weight:600}td:first-child,th:first-child{text-align:left}
 .up{color:#dc2626}.dn{color:#16a34a}.sum{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:8px 0}.sum div{background:#f9fafb;border-radius:12px;padding:10px}.sum b{display:block;font-size:20px}
 #c{height:720px}.note{color:#6b7280;font-size:13px;line-height:1.7}a{color:#2563eb}</style></head><body><div class="wrap">
@@ -457,6 +470,24 @@ PAGE = r"""<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta
 <h3>不同門檻比較（持有 <span class="hh"></span> 日）</h3><div class="tw"><table id="bt_sweep"></table></div>
 <h3>每筆交易（持有 <span class="hh"></span> 日）</h3><div class="tw"><table id="bt_trades"></table></div>
 <p class="note">規則：某日收盤後的維持率低於門檻 → 下一個交易日以加權指數收盤價買進，持有 N 個交易日後以收盤價賣出。跌破後要先回到「門檻＋重新觸發幅度」以上，才算下一次訊號，避免同一波下跌重複進場。加權指數是價格指數，不含股利；未計手續費、稅與滑價。「同期基準」是不論維持率高低、任何一天買進持有同樣天數的平均結果，用來判斷訊號有沒有比隨便買更好。歷史回測不代表未來報酬。</p>
+</div>
+<div class="card" id="sx"><h2 style="margin-top:0">費半 × 台股連動</h2>
+<div class="sum" id="sx_kpi"></div>
+<div id="sx_c" style="height:260px"></div>
+<h3>費半前一晚漲跌 → 台股當天表現</h3><div class="tw"><table id="sx_react"></table></div>
+<h3>回測：費半大跌後，台股當天收盤買進</h3>
+<div class="ctl">
+<label>費半 <select id="sx_n"><option value="1">單日</option><option value="3">3日累計</option><option value="5">5日累計</option><option value="20">20日累計</option></select></label>
+<label>跌幅 ≥ <input id="sx_th" type="number" value="5" step="0.5" min="0.5" max="60">%</label>
+<label>且前一日上市融資維持率 &lt; <input id="sx_mr" type="number" value="999" step="1">%（999＝不限）</label>
+<label>冷卻 <input id="sx_cd" type="number" value="10" step="1" min="0">個交易日</label>
+<label>明細持有 <select id="sx_h"><option>1</option><option>5</option><option selected>20</option><option>60</option><option>120</option><option>250</option></select> 日</label>
+<button id="sx_go" class="go">計算</button></div>
+<div id="sx_sum"></div>
+<div class="tw"><table id="sx_tab"></table></div>
+<h3>不同跌幅比較（持有 <span class="sh"></span> 日）</h3><div class="tw"><table id="sx_sweep"></table></div>
+<h3>每筆交易（持有 <span class="sh"></span> 日）</h3><div class="tw"><table id="sx_trades"></table></div>
+<p class="note">費半為美國收盤，對應到「下一個台股交易日」。訊號日＝費半大跌後的第一個台股交易日，當天台股收盤買進（台股當天已反應費半，買在反應之後）。冷卻＝訊號後 N 個交易日內不重複進場。費半資料來自 Yahoo Finance。歷史回測不代表未來報酬，未計成本。</p>
 </div>
 <div class="card note">
 <b>兩條維持率口徑不同，不能直接比大小：</b><br>
@@ -518,6 +549,47 @@ function run(){const key=bt_key.value,th=+bt_th.value,re=+bt_re.value,H=+bt_h.va
  ch.setOption({series:[{name:"加權指數",markPoint:{symbol:"triangle",symbolSize:9,itemStyle:{color:"#dc2626"},label:{show:false},data:pts.map(p=>({coord:[idx[p[0]],p[1]]}))}}]});
 }
 bt_go.onclick=run;[bt_key,bt_h].forEach(e=>e.onchange=run);[bt_th,bt_re].forEach(e=>e.onkeydown=ev=>{if(ev.key==="Enter")run()});run();
+
+// ---------- 費半 ----------
+const S2=T.filter(r=>r.sox!=="");
+if(S2.length<50){document.getElementById("sx").innerHTML='<h2 style="margin-top:0">費半 × 台股連動</h2><p class="note">費半資料尚未載入。</p>'}else{
+ const n=S2.length,tw=[],sx=[];for(let i=1;i<n;i++){tw.push(S2[i].taiex/S2[i-1].taiex-1);sx.push(S2[i].sox/S2[i-1].sox-1)}
+ const corr=(a,b)=>{const m=a.length;const ma=a.reduce((x,y)=>x+y)/m,mb=b.reduce((x,y)=>x+y)/m;let c=0,va=0,vb=0;for(let i=0;i<m;i++){c+=(a[i]-ma)*(b[i]-mb);va+=(a[i]-ma)**2;vb+=(b[i]-mb)**2}return {r:c/Math.sqrt(va*vb),beta:c/vb}};
+ const all=corr(tw,sx),y1=corr(tw.slice(-250),sx.slice(-250)),y5=corr(tw.slice(-1250),sx.slice(-1250));
+ sx_kpi.innerHTML=`<div>相關係數（全期）<b>${all.r.toFixed(2)}</b>${S2[0].date} 起</div><div>相關係數（近5年）<b>${y5.r.toFixed(2)}</b></div><div>相關係數（近1年）<b>${y1.r.toFixed(2)}</b></div><div>敏感度（近1年）<b>${y1.beta.toFixed(2)}</b>費半漲跌1%，台股平均同向 ${(y1.beta).toFixed(2)}%</div>`;
+ const W=60,rc=[],rd=[];for(let i=W;i<=tw.length;i++){rc.push(+corr(tw.slice(i-W,i),sx.slice(i-W,i)).r.toFixed(3));rd.push(S2[i].date)}
+ echarts.init(sx_c).setOption({tooltip:{trigger:"axis"},title:{text:"60日滾動相關係數（費半前一晚 vs 台股當天）",textStyle:{fontSize:13,fontWeight:500}},grid:{left:45,right:20,top:36,bottom:30},xAxis:{type:"category",data:rd},yAxis:{type:"value",min:-0.2,max:1},series:[{type:"line",data:rc,showSymbol:false,lineStyle:{width:1.2,color:"#7c3aed"},areaStyle:{opacity:.08}}],dataZoom:[{type:"inside"}]});
+ const B=[[-99,-5,"≤ −5%"],[-5,-3,"−5% ~ −3%"],[-3,-1,"−3% ~ −1%"],[-1,1,"−1% ~ +1%"],[1,3,"+1% ~ +3%"],[3,5,"+3% ~ +5%"],[5,99,"≥ +5%"]];
+ let h=`<tr><th>費半前一晚</th><th>次數</th><th>台股當天平均</th><th>台股當天下跌比例</th><th>台股之後5日平均</th></tr>`;
+ for(const [a,b,lab] of B){const ix=[];for(let i=0;i<sx.length;i++){const v=sx[i]*100;if(v>=a&&v<b)ix.push(i)}
+  if(!ix.length){h+=`<tr><td>${lab}</td><td>0</td><td colspan="3">—</td></tr>`;continue}
+  const td=ix.map(i=>tw[i]),f5=ix.filter(i=>i+1+5<n).map(i=>S2[i+1+5].taiex/S2[i+1].taiex-1);
+  h+=`<tr><td>${lab}</td><td>${ix.length}</td><td>${pct(td.reduce((x,y)=>x+y)/td.length)}</td><td>${(td.filter(x=>x<0).length/td.length*100).toFixed(1)}%</td><td>${f5.length?pct(f5.reduce((x,y)=>x+y)/f5.length):"—"}</td></tr>`}
+ sx_react.innerHTML=h;
+ const HS2=[1,5,20,60,120,250];
+ function sxsig(N,th,mr,cd){const out=[];let block=-1;for(let i=N;i<n;i++){const ch=S2[i].sox/S2[i-N].sox-1;const m=S2[i-1].twse_ratio;
+   if(i>block&&ch<=-th/100&&(mr>=999||(m!==""&&m<mr))){out.push({i,ch});block=i+cd}}return out}
+ const rr=(L,h)=>L.filter(s=>s.i+h<n).map(s=>S2[s.i+h].taiex/S2[s.i].taiex-1);
+ const bc={};const bs=h=>bc[h]||(bc[h]=stats(S2.slice(0,n-h).map((r,i)=>S2[i+h].taiex/r.taiex-1)));
+ function sxrun(){const N=+sx_n.value,th=+sx_th.value,mr=+sx_mr.value,cd=+sx_cd.value,H=+sx_h.value;const L=sxsig(N,th,mr,cd);
+  document.querySelectorAll(".sh").forEach(e=>e.textContent=H);
+  const st=stats(rr(L,H)),b=bs(H);
+  sx_sum.innerHTML=`<div class="sum"><div>訊號次數<b>${L.length}</b></div><div>勝率（${H}日）<b>${st?(st.win*100).toFixed(1)+"%":"—"}</b>基準 ${(b.win*100).toFixed(1)}%</div><div>平均報酬（${H}日）<b>${st?pct(st.avg):"—"}</b>基準 ${pct(b.avg)}</div><div>最差一筆<b>${st?pct(st.min):"—"}</b></div></div>`;
+  let t=`<tr><th>持有天數</th><th>完成筆數</th><th>勝率</th><th>平均</th><th>中位數</th><th>最差</th><th>最好</th><th>同期基準勝率</th><th>同期基準平均</th></tr>`;
+  for(const d of HS2){const s=stats(rr(L,d)),bb=bs(d);t+=`<tr><td>${d} 日</td><td>${s?s.n:0}</td><td>${s?(s.win*100).toFixed(1)+"%":"—"}</td><td>${s?pct(s.avg):"—"}</td><td>${s?pct(s.med):"—"}</td><td>${s?pct(s.min):"—"}</td><td>${s?pct(s.max):"—"}</td><td>${(bb.win*100).toFixed(1)}%</td><td>${pct(bb.avg)}</td></tr>`}
+  sx_tab.innerHTML=t;
+  let w=`<tr><th>費半跌幅 ≥</th><th>訊號次數</th><th>勝率</th><th>平均</th><th>中位數</th><th>最差</th></tr>`;
+  const steps=N===1?[2,3,4,5,6,7,8,10]:N<=5?[4,6,8,10,12,15,20]:[10,15,20,25,30,35,40];
+  for(const v of steps){const s=stats(rr(sxsig(N,v,mr,cd),H));w+=`<tr${v===th?' style="background:#fef9c3"':''}><td>${v}%</td><td>${s?s.n:0}</td><td>${s?(s.win*100).toFixed(1)+"%":"—"}</td><td>${s?pct(s.avg):"—"}</td><td>${s?pct(s.med):"—"}</td><td>${s?pct(s.min):"—"}</td></tr>`}
+  sx_sweep.innerHTML=w;
+  let tr=`<tr><th>買進日</th><th>費半跌幅</th><th>上市維持率</th><th>買進指數</th><th>賣出日</th><th>報酬</th><th>期間最大跌幅</th></tr>`;
+  for(const s of [...L].reverse()){const e=s.i,x=e+H,done=x<n,xe=done?x:n-1;let lo=S2[e].taiex;for(let k=e;k<=xe;k++)lo=Math.min(lo,S2[k].taiex);
+   tr+=`<tr><td>${S2[e].date}</td><td>${pct(s.ch)}</td><td>${S2[e].twse_ratio===""?"—":S2[e].twse_ratio+"%"}</td><td>${Number(S2[e].taiex).toLocaleString()}</td><td>${done?S2[x].date:"持有中"}</td><td>${pct(S2[xe].taiex/S2[e].taiex-1)}${done?"":"（未實現）"}</td><td>${pct(lo/S2[e].taiex-1)}</td></tr>`}
+  sx_trades.innerHTML=tr}
+ sx_go.onclick=sxrun;[sx_n,sx_h].forEach(e=>e.onchange=sxrun);[sx_th,sx_mr,sx_cd].forEach(e=>e.onkeydown=ev=>{if(ev.key==="Enter")sxrun()});sxrun();
+ ch.setOption({legend:{top:0},yAxis:[{type:"value",scale:true,gridIndex:0,name:"加權指數"},{type:"value",scale:true,gridIndex:1,name:"維持率",axisLabel:{formatter:"{value}%"}},{type:"value",scale:true,gridIndex:0,name:"費半",position:"right",splitLine:{show:false}}],
+  series:[{name:"加權指數"},{name:"上市（民間）"},{name:"上櫃（民間）"},{name:"上市＋上櫃（民間）"},{name:"證交所官方整戶"},{name:"費半",type:"line",data:v("sox"),showSymbol:false,xAxisIndex:0,yAxisIndex:2,connectNulls:true,lineStyle:{width:1.2,color:"#7c3aed"}}]});
+}
 addEventListener("resize",()=>ch.resize());
 </script></body></html>"""
 
