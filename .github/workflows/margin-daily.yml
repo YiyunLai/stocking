@@ -23,6 +23,7 @@ jobs:
       - run: pip install requests
       - run: python scanner/margin_ratio.py update --days 7
       - run: python scanner/margin_ratio.py official
+      - run: python scanner/margin_ratio.py taiex
       - run: python scanner/margin_ratio.py build
       - name: commit
         run: |

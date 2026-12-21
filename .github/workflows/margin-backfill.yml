@@ -62,6 +62,7 @@ jobs:
           path: data/margin/raw
           merge-multiple: true
       - run: python scanner/margin_ratio.py official
+      - run: python scanner/margin_ratio.py taiex
       - run: python scanner/margin_ratio.py build
       - name: commit
         run: |

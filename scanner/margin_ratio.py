@@ -276,6 +276,40 @@ def cmd_update(days):
         write_raw(y, rows)
 
 
+# ---------- TAIEX ----------
+TAIEX_CSV = os.path.join(ROOT, "data", "margin", "taiex.csv")
+
+
+def cmd_taiex():
+    """加權指數收盤（證交所 FMTQIK，按月抓；每次重抓最後兩個月）。"""
+    rows = {}
+    if os.path.exists(TAIEX_CSV):
+        with open(TAIEX_CSV, newline="", encoding="utf-8") as f:
+            rows = {r["date"]: r["taiex"] for r in csv.DictReader(f)}
+    if rows:
+        last = dt.date.fromisoformat(max(rows))
+        y, m = (last.year, last.month - 1) if last.month > 1 else (last.year - 1, 12)
+    else:
+        y, m = 2006, 1
+    today = dt.date.today()
+    while (y, m) <= (today.year, today.month):
+        j = get_json(f"{TWSE}/rwd/zh/afterTrading/FMTQIK?response=json&date={y}{m:02d}01", TWSE_SLEEP)
+        f = j.get("fields") or []
+        if str(j.get("stat")).upper() == "OK" and "發行量加權股價指數" in f:
+            i = f.index("發行量加權股價指數")
+            for r in j.get("data") or []:
+                ry, rm, rd = [int(x) for x in r[0].strip().split("/")]
+                rows[dt.date(ry + 1911, rm, rd).isoformat()] = num(r[i])
+        print(f"TAIEX {y}-{m:02d} ok")
+        y, m = (y, m + 1) if m < 12 else (y + 1, 1)
+    os.makedirs(os.path.dirname(TAIEX_CSV), exist_ok=True)
+    with open(TAIEX_CSV, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["date", "taiex"])
+        for k in sorted(rows):
+            w.writerow([k, rows[k]])
+
+
 # ---------- official ----------
 def cmd_official():
     rows = {}
@@ -322,6 +356,11 @@ def cmd_build():
         with open(OFFICIAL_CSV, newline="", encoding="utf-8") as f:
             official = {r["date"]: fnum(r["keep_rate"]) for r in csv.DictReader(f)}
 
+    taiex = {}
+    if os.path.exists(TAIEX_CSV):
+        with open(TAIEX_CSV, newline="", encoding="utf-8") as f:
+            taiex = {r["date"]: fnum(r["taiex"]) for r in csv.DictReader(f)}
+
     out, warn = [], []
     for k in sorted(set(raw) | set(official)):
         r = raw.get(k, {})
@@ -339,6 +378,7 @@ def cmd_build():
                     "tpex_ratio": round(tpex, 2) if tpex else "",
                     "market_ratio": round(allm, 2) if allm else "",
                     "official_keep_rate": official.get(k) or "",
+                    "taiex": taiex.get(k) or "",
                     "twse_margin_amt": r.get("twse_amt", ""),
                     "tpex_margin_amt": r.get("tpex_amt", "")})
 
@@ -360,32 +400,41 @@ PAGE = r"""<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta
 <script src="https://cdn.jsdelivr.net/npm/echarts@5/dist/echarts.min.js"></script>
 <style>body{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;background:#f5f5f5;color:#111827;margin:0}
 .wrap{max-width:1100px;margin:auto;padding:28px 16px}.card{background:#fff;border:1px solid #e5e7eb;border-radius:16px;padding:18px;margin-bottom:14px}
-.kpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}.k b{display:block;font-size:26px}.k span{color:#6b7280;font-size:13px}
-#c{height:520px}.note{color:#6b7280;font-size:13px;line-height:1.7}a{color:#2563eb}</style></head><body><div class="wrap">
-<p><a href="../index.html">← 回首頁</a></p><h1>大盤融資維持率</h1>
+.kpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}.k b{display:block;font-size:24px}.k span{color:#6b7280;font-size:13px}
+.btns button{border:1px solid #d1d5db;background:#fff;border-radius:999px;padding:4px 12px;margin:0 4px 8px 0;cursor:pointer}.btns button.on{background:#111827;color:#fff}
+#c{height:720px}.note{color:#6b7280;font-size:13px;line-height:1.7}a{color:#2563eb}</style></head><body><div class="wrap">
+<p><a href="../index.html">← 回首頁</a></p><h1>大盤融資維持率 × 加權指數</h1>
 <div class="card kpi" id="kpi"></div>
-<div class="card"><div id="c"></div></div>
+<div class="card"><div class="btns" id="btns"></div><div id="c"></div></div>
 <div class="card note">
-<b>兩條口徑不同，不能直接比大小：</b><br>
-・<b>民間口徑（重算）</b>＝Σ（個股融資餘額張數×1000×收盤價，不含ETF/基金）÷ 融資餘額金額。與財經M平方、CMoney 停更前的「大盤融資維持率」同一算法。逐檔資料取自證交所 MI_MARGN / MI_INDEX、櫃買中心融資融券餘額 / 收盤行情。<br>
+<b>兩條維持率口徑不同，不能直接比大小：</b><br>
+・<b>民間口徑（重算）</b>＝Σ（個股融資餘額張數×1000×收盤價，不含ETF/基金）÷ 融資餘額金額。與財經M平方停更前公開的算法相同。逐檔資料取自證交所 MI_MARGN / MI_INDEX、櫃買中心融資融券餘額 / 收盤行情。<br>
 ・<b>證交所官方</b>＝臺股儀表板「全市場擔保維持率」（整戶：融資＋融券＋抵繳，上市＋上櫃），2026-08-03 起才有。<br>
-・急跌時民間口徑通常比官方低 20–30 個百分點；130% 為個別帳戶追繳線，不等於大盤會全面斷頭。<br>
+・加權指數取自證交所 FMTQIK。急跌時民間口徑通常比官方低 20–30 個百分點；130% 為個別帳戶追繳線，不等於大盤全面斷頭。<br>
 ・資料核對：逐檔融資張數加總 vs 官方合計，異常 __NWARN__ 筆（<a href="check.txt">明細</a>）。<a href="margin_ratio.csv">下載 CSV</a>
 </div></div>
 <script>
 const D=__DATA__;const x=D.map(r=>r.date);const v=k=>D.map(r=>r[k]===""?null:r[k]);
 const last=k=>{for(let i=D.length-1;i>=0;i--)if(D[i][k]!=="")return [D[i][k],D[i].date];return ["—",""]};
-const kp=[["twse_ratio","上市（民間口徑）"],["tpex_ratio","上櫃（民間口徑）"],["market_ratio","上市＋上櫃（民間口徑）"],["official_keep_rate","證交所官方整戶"]];
-document.getElementById("kpi").innerHTML=kp.map(([k,n])=>{const [a,d]=last(k);return `<div class="k"><span>${n}</span><b>${a}${a==="—"?"":"%"}</b><span>${d}</span></div>`}).join("");
+const kp=[["taiex","加權指數",""],["twse_ratio","上市維持率（民間）","%"],["tpex_ratio","上櫃維持率（民間）","%"],["market_ratio","上市＋上櫃（民間）","%"],["official_keep_rate","證交所官方整戶","%"]];
+document.getElementById("kpi").innerHTML=kp.map(([k,n,u])=>{let [a,d]=last(k);if(k==="taiex"&&a!=="—")a=Number(a).toLocaleString();return `<div class="k"><span>${n}</span><b>${a}${a==="—"?"":u}</b><span>${d}</span></div>`}).join("");
 const ch=echarts.init(document.getElementById("c"));
-ch.setOption({tooltip:{trigger:"axis",valueFormatter:x=>x==null?"—":x+"%"},legend:{top:0},grid:{left:50,right:20,top:40,bottom:70},
-xAxis:{type:"category",data:x},yAxis:{type:"value",scale:true,axisLabel:{formatter:"{value}%"}},
-dataZoom:[{type:"inside"},{type:"slider"}],
-series:[{name:"上市（民間）",type:"line",data:v("twse_ratio"),showSymbol:false,lineStyle:{width:1.4},
+ch.setOption({tooltip:{trigger:"axis",axisPointer:{link:[{xAxisIndex:"all"}]}},legend:{top:0},
+axisPointer:{link:[{xAxisIndex:"all"}]},
+grid:[{left:60,right:20,top:40,height:"34%"},{left:60,right:20,top:"48%",height:"38%"}],
+xAxis:[{type:"category",data:x,gridIndex:0,axisLabel:{show:false}},{type:"category",data:x,gridIndex:1}],
+yAxis:[{type:"value",scale:true,gridIndex:0,name:"加權指數"},{type:"value",scale:true,gridIndex:1,name:"維持率",axisLabel:{formatter:"{value}%"}}],
+dataZoom:[{type:"inside",xAxisIndex:[0,1]},{type:"slider",xAxisIndex:[0,1],bottom:8}],
+series:[{name:"加權指數",type:"line",data:v("taiex"),showSymbol:false,xAxisIndex:0,yAxisIndex:0,lineStyle:{width:1.4,color:"#6b7280"},areaStyle:{opacity:.08},connectNulls:true},
+ {name:"上市（民間）",type:"line",data:v("twse_ratio"),showSymbol:false,xAxisIndex:1,yAxisIndex:1,lineStyle:{width:1.4},
   markLine:{silent:true,symbol:"none",data:[{yAxis:130,label:{formatter:"130% 追繳線"},lineStyle:{color:"#dc2626",type:"dashed"}},{yAxis:166,label:{formatter:"166% 原始"},lineStyle:{color:"#9ca3af",type:"dashed"}}]}},
- {name:"上櫃（民間）",type:"line",data:v("tpex_ratio"),showSymbol:false,lineStyle:{width:1}},
- {name:"上市＋上櫃（民間）",type:"line",data:v("market_ratio"),showSymbol:false,lineStyle:{width:1}},
- {name:"證交所官方整戶",type:"line",data:v("official_keep_rate"),showSymbol:false,connectNulls:true,lineStyle:{width:2.4,color:"#111827"}}]});
+ {name:"上櫃（民間）",type:"line",data:v("tpex_ratio"),showSymbol:false,xAxisIndex:1,yAxisIndex:1,lineStyle:{width:1}},
+ {name:"上市＋上櫃（民間）",type:"line",data:v("market_ratio"),showSymbol:false,xAxisIndex:1,yAxisIndex:1,lineStyle:{width:1}},
+ {name:"證交所官方整戶",type:"line",data:v("official_keep_rate"),showSymbol:false,connectNulls:true,xAxisIndex:1,yAxisIndex:1,lineStyle:{width:2.4,color:"#111827"}}]});
+const R=[["1年",1],["3年",3],["5年",5],["10年",10],["全部",0]];
+const zoom=y=>{let s=0;if(y){const t=new Date(x[x.length-1]);t.setFullYear(t.getFullYear()-y);const c=t.toISOString().slice(0,10);s=Math.max(0,x.findIndex(d=>d>=c))}ch.dispatchAction({type:"dataZoom",startValue:s,endValue:x.length-1});document.querySelectorAll("#btns button").forEach(b=>b.classList.toggle("on",+b.dataset.y===y))};
+document.getElementById("btns").innerHTML=R.map(([n,y])=>`<button data-y="${y}">${n}</button>`).join("");
+document.querySelectorAll("#btns button").forEach(b=>b.onclick=()=>zoom(+b.dataset.y));zoom(3);
 addEventListener("resize",()=>ch.resize());
 </script></body></html>"""
 
@@ -396,6 +445,7 @@ def main():
     b = sub.add_parser("backfill"); b.add_argument("--year", type=int, required=True)
     u = sub.add_parser("update"); u.add_argument("--days", type=int, default=10)
     sub.add_parser("official")
+    sub.add_parser("taiex")
     sub.add_parser("build")
     a = ap.parse_args()
     if a.cmd == "backfill":
@@ -404,6 +454,8 @@ def main():
         cmd_update(a.days)
     elif a.cmd == "official":
         cmd_official()
+    elif a.cmd == "taiex":
+        cmd_taiex()
     else:
         cmd_build()
 
