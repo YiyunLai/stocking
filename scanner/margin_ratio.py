@@ -310,6 +310,41 @@ def cmd_taiex():
             w.writerow([k, rows[k]])
 
 
+# ---------- 費城半導體指數 ----------
+SOX_CSV = os.path.join(ROOT, "data", "margin", "sox.csv")
+
+
+def cmd_sox():
+    """費半 ^SOX 日收盤（Yahoo Finance chart API，一次抓 2006 起全部）。日期為美國交易日。"""
+    p1 = int(dt.datetime(2005, 12, 1).timestamp())
+    p2 = int(time.time()) + 86400
+    rows = {}
+    for host in ("query1", "query2"):
+        url = f"https://{host}.finance.yahoo.com/v8/finance/chart/%5ESOX?period1={p1}&period2={p2}&interval=1d"
+        try:
+            j = get_json(url, 1, tries=3, backoff=10)
+            res = j["chart"]["result"][0]
+            ts = res["timestamp"]
+            cl = res["indicators"]["quote"][0]["close"]
+            off = res["meta"].get("gmtoffset", -18000)
+            for t, c in zip(ts, cl):
+                if c is not None:
+                    rows[dt.datetime.utcfromtimestamp(t + off).date().isoformat()] = round(c, 2)
+            break
+        except Exception as e:  # noqa: BLE001
+            print(f"  SOX {host} 失敗：{e}", file=sys.stderr)
+    if not rows:
+        print("SOX 無資料，保留舊檔", file=sys.stderr)
+        return
+    os.makedirs(os.path.dirname(SOX_CSV), exist_ok=True)
+    with open(SOX_CSV, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["date", "sox"])
+        for k in sorted(rows):
+            w.writerow([k, rows[k]])
+    print(f"SOX {len(rows)} 天，最後 {max(rows)}")
+
+
 # ---------- official ----------
 def cmd_official():
     rows = {}
@@ -494,6 +529,7 @@ def main():
     u = sub.add_parser("update"); u.add_argument("--days", type=int, default=10)
     sub.add_parser("official")
     sub.add_parser("taiex")
+    sub.add_parser("sox")
     sub.add_parser("build")
     a = ap.parse_args()
     if a.cmd == "backfill":
@@ -504,6 +540,8 @@ def main():
         cmd_official()
     elif a.cmd == "taiex":
         cmd_taiex()
+    elif a.cmd == "sox":
+        cmd_sox()
     else:
         cmd_build()
 
