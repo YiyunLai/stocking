@@ -402,10 +402,27 @@ PAGE = r"""<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta
 .wrap{max-width:1100px;margin:auto;padding:28px 16px}.card{background:#fff;border:1px solid #e5e7eb;border-radius:16px;padding:18px;margin-bottom:14px}
 .kpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}.k b{display:block;font-size:24px}.k span{color:#6b7280;font-size:13px}
 .btns button{border:1px solid #d1d5db;background:#fff;border-radius:999px;padding:4px 12px;margin:0 4px 8px 0;cursor:pointer}.btns button.on{background:#111827;color:#fff}
+.ctl{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;margin-bottom:12px;font-size:14px}.ctl input{width:64px;padding:4px;border:1px solid #d1d5db;border-radius:8px}.ctl select{padding:4px;border:1px solid #d1d5db;border-radius:8px}
+#bt_go{background:#111827;color:#fff;border:0;border-radius:999px;padding:6px 18px;cursor:pointer}
+.tw{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:13px}th,td{padding:6px 8px;border-bottom:1px solid #f0f0f0;text-align:right;white-space:nowrap}th{color:#6b7280;font-weight:600}td:first-child,th:first-child{text-align:left}
+.up{color:#dc2626}.dn{color:#16a34a}.sum{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:8px 0}.sum div{background:#f9fafb;border-radius:12px;padding:10px}.sum b{display:block;font-size:20px}
 #c{height:720px}.note{color:#6b7280;font-size:13px;line-height:1.7}a{color:#2563eb}</style></head><body><div class="wrap">
 <p><a href="../index.html">← 回首頁</a></p><h1>大盤融資維持率 × 加權指數</h1>
 <div class="card kpi" id="kpi"></div>
 <div class="card"><div class="btns" id="btns"></div><div id="c"></div></div>
+<div class="card" id="bt"><h2 style="margin-top:0">回測：融資維持率跌破門檻，隔日買進加權指數</h2>
+<div class="ctl">
+<label>維持率序列 <select id="bt_key"><option value="twse_ratio">上市（民間）</option><option value="market_ratio">上市＋上櫃（民間）</option><option value="tpex_ratio">上櫃（民間）</option></select></label>
+<label>門檻 <input id="bt_th" type="number" value="130" step="1" min="90" max="200">%</label>
+<label>回到門檻＋<input id="bt_re" type="number" value="5" step="1" min="0" max="50">% 以上才重新觸發</label>
+<label>明細持有 <select id="bt_h"><option>5</option><option>10</option><option selected>20</option><option>60</option><option>120</option><option>250</option></select> 個交易日</label>
+<button id="bt_go">計算</button></div>
+<div id="bt_sum"></div>
+<h3>持有期間比較</h3><div class="tw"><table id="bt_tab"></table></div>
+<h3>不同門檻比較（持有 <span class="hh"></span> 日）</h3><div class="tw"><table id="bt_sweep"></table></div>
+<h3>每筆交易（持有 <span class="hh"></span> 日）</h3><div class="tw"><table id="bt_trades"></table></div>
+<p class="note">規則：某日收盤後的維持率低於門檻 → 下一個交易日以加權指數收盤價買進，持有 N 個交易日後以收盤價賣出。跌破後要先回到「門檻＋重新觸發幅度」以上，才算下一次訊號，避免同一波下跌重複進場。加權指數是價格指數，不含股利；未計手續費、稅與滑價。「同期基準」是不論維持率高低、任何一天買進持有同樣天數的平均結果，用來判斷訊號有沒有比隨便買更好。歷史回測不代表未來報酬。</p>
+</div>
 <div class="card note">
 <b>兩條維持率口徑不同，不能直接比大小：</b><br>
 ・<b>民間口徑（重算）</b>＝Σ（個股融資餘額張數×1000×收盤價，不含ETF/基金）÷ 融資餘額金額。與財經M平方停更前公開的算法相同。逐檔資料取自證交所 MI_MARGN / MI_INDEX、櫃買中心融資融券餘額 / 收盤行情。<br>
@@ -435,6 +452,37 @@ const R=[["1年",1],["3年",3],["5年",5],["10年",10],["全部",0]];
 const zoom=y=>{let s=0;if(y){const t=new Date(x[x.length-1]);t.setFullYear(t.getFullYear()-y);const c=t.toISOString().slice(0,10);s=Math.max(0,x.findIndex(d=>d>=c))}ch.dispatchAction({type:"dataZoom",startValue:s,endValue:x.length-1});document.querySelectorAll("#btns button").forEach(b=>b.classList.toggle("on",+b.dataset.y===y))};
 document.getElementById("btns").innerHTML=R.map(([n,y])=>`<button data-y="${y}">${n}</button>`).join("");
 document.querySelectorAll("#btns button").forEach(b=>b.onclick=()=>zoom(+b.dataset.y));zoom(3);
+
+// ---------- 回測 ----------
+const T=D.filter(r=>r.taiex!=="");const HS=[5,10,20,60,120,250];
+const pct=x=>x==null?"—":`<span class="${x>0?"up":x<0?"dn":""}">${(x*100).toFixed(2)}%</span>`;
+function sigs(key,th,re){const out=[];let armed=true;for(let i=0;i<T.length;i++){const v=T[i][key];if(v==="")continue;
+  if(armed&&v<th){out.push({i,v});armed=false}else if(!armed&&v>=th+re)armed=true}return out}
+function stats(rs){if(!rs.length)return null;const s=[...rs].sort((a,b)=>a-b);return {n:rs.length,win:rs.filter(x=>x>0).length/rs.length,avg:rs.reduce((a,b)=>a+b,0)/rs.length,med:s[Math.floor(s.length/2)],min:s[0],max:s[s.length-1]}}
+function rets(list,h){const r=[];for(const s of list){const e=s.i+1,x=e+h;if(x<T.length)r.push(T[x].taiex/T[e].taiex-1)}return r}
+const baseCache={};function base(key,h){const k=key+h;if(baseCache[k])return baseCache[k];const r=[];for(let i=0;i+1+h<T.length;i++){if(T[i][key]==="")continue;r.push(T[i+1+h].taiex/T[i+1].taiex-1)}return baseCache[k]=stats(r)}
+function run(){const key=bt_key.value,th=+bt_th.value,re=+bt_re.value,H=+bt_h.value;const S=sigs(key,th,re);
+ document.querySelectorAll(".hh").forEach(e=>e.textContent=H);
+ const first=T.find(r=>r[key]!=="");
+ const st=stats(rets(S,H)),b=base(key,H);
+ bt_sum.innerHTML=`<div class="sum"><div>訊號次數<b>${S.length}</b>${first?first.date+" 起":""}</div><div>勝率（${H}日）<b>${st?(st.win*100).toFixed(1)+"%":"—"}</b>基準 ${b?(b.win*100).toFixed(1)+"%":"—"}</div><div>平均報酬（${H}日）<b>${st?pct(st.avg):"—"}</b>基準 ${b?pct(b.avg):"—"}</div><div>最差一筆<b>${st?pct(st.min):"—"}</b></div></div>`;
+ let h=`<tr><th>持有天數</th><th>完成筆數</th><th>勝率</th><th>平均</th><th>中位數</th><th>最差</th><th>最好</th><th>同期基準勝率</th><th>同期基準平均</th></tr>`;
+ for(const d of HS){const s=stats(rets(S,d)),bb=base(key,d);h+=`<tr><td>${d} 日</td><td>${s?s.n:0}</td><td>${s?(s.win*100).toFixed(1)+"%":"—"}</td><td>${s?pct(s.avg):"—"}</td><td>${s?pct(s.med):"—"}</td><td>${s?pct(s.min):"—"}</td><td>${s?pct(s.max):"—"}</td><td>${bb?(bb.win*100).toFixed(1)+"%":"—"}</td><td>${bb?pct(bb.avg):"—"}</td></tr>`}
+ bt_tab.innerHTML=h;
+ let w=`<tr><th>門檻</th><th>訊號次數</th><th>勝率</th><th>平均</th><th>中位數</th><th>最差</th></tr>`;
+ for(let t=110;t<=170;t+=5){const s=stats(rets(sigs(key,t,re),H));w+=`<tr${t===th?' style="background:#fef9c3"':''}><td>${t}%</td><td>${s?s.n:0}</td><td>${s?(s.win*100).toFixed(1)+"%":"—"}</td><td>${s?pct(s.avg):"—"}</td><td>${s?pct(s.med):"—"}</td><td>${s?pct(s.min):"—"}</td></tr>`}
+ bt_sweep.innerHTML=w;
+ let tr=`<tr><th>訊號日</th><th>維持率</th><th>買進日</th><th>買進指數</th><th>賣出日</th><th>賣出指數</th><th>報酬</th><th>期間最大跌幅</th></tr>`;
+ const pts=[];
+ for(const s of [...S].reverse()){const e=s.i+1;if(e>=T.length){tr+=`<tr><td>${T[s.i].date}</td><td>${s.v}%</td><td colspan="6">等待下一個交易日買進</td></tr>`;continue}
+  const x=e+H,done=x<T.length,xe=done?x:T.length-1;let lo=T[e].taiex;for(let k=e;k<=xe;k++)lo=Math.min(lo,T[k].taiex);
+  pts.push([T[e].date,T[e].taiex]);
+  tr+=`<tr><td>${T[s.i].date}</td><td>${s.v}%</td><td>${T[e].date}</td><td>${Number(T[e].taiex).toLocaleString()}</td><td>${done?T[x].date:"持有中"}</td><td>${Number(T[xe].taiex).toLocaleString()}</td><td>${pct(T[xe].taiex/T[e].taiex-1)}${done?"":"（未實現）"}</td><td>${pct(lo/T[e].taiex-1)}</td></tr>`}
+ bt_trades.innerHTML=tr;
+ const idx=Object.fromEntries(x.map((d,i)=>[d,i]));
+ ch.setOption({series:[{name:"加權指數",markPoint:{symbol:"triangle",symbolSize:9,itemStyle:{color:"#dc2626"},label:{show:false},data:pts.map(p=>({coord:[idx[p[0]],p[1]]}))}}]});
+}
+bt_go.onclick=run;[bt_key,bt_h].forEach(e=>e.onchange=run);[bt_th,bt_re].forEach(e=>e.onkeydown=ev=>{if(ev.key==="Enter")run()});run();
 addEventListener("resize",()=>ch.resize());
 </script></body></html>"""
 
