@@ -421,7 +421,7 @@ document.getElementById("kpi").innerHTML=kp.map(([k,n,u])=>{let [a,d]=last(k);if
 const ch=echarts.init(document.getElementById("c"));
 ch.setOption({tooltip:{trigger:"axis",axisPointer:{link:[{xAxisIndex:"all"}]}},legend:{top:0},
 axisPointer:{link:[{xAxisIndex:"all"}]},
-grid:[{left:60,right:20,top:40,height:"34%"},{left:60,right:20,top:"48%",height:"38%"}],
+grid:[{left:60,right:90,top:40,height:"34%"},{left:60,right:90,top:"48%",height:"38%"}],
 xAxis:[{type:"category",data:x,gridIndex:0,axisLabel:{show:false}},{type:"category",data:x,gridIndex:1}],
 yAxis:[{type:"value",scale:true,gridIndex:0,name:"加權指數"},{type:"value",scale:true,gridIndex:1,name:"維持率",axisLabel:{formatter:"{value}%"}}],
 dataZoom:[{type:"inside",xAxisIndex:[0,1]},{type:"slider",xAxisIndex:[0,1],bottom:8}],
