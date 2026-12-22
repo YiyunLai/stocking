@@ -372,6 +372,55 @@ def cmd_official():
             w.writerow(rows[k])
 
 
+# ---------- 每日通知 ----------
+def cmd_notify(out_path):
+    """把最新一天的數字寫成 Markdown（給 GitHub Issue 留言用）。"""
+    with open(os.path.join(OUT_DIR, "margin_ratio.csv"), newline="", encoding="utf-8-sig") as f:
+        R = [r for r in csv.DictReader(f) if r["twse_ratio"]]
+    cur, prev = R[-1], R[-2]
+
+    def chg(k, unit="%", nd=2):
+        a, b = fnum(cur.get(k)), fnum(prev.get(k))
+        if a is None:
+            return "—"
+        if b is None:
+            return f"{a:,.{nd}f}{unit}"
+        d = a - b
+        return f"{a:,.{nd}f}{unit}（{'+' if d >= 0 else ''}{d:,.{nd}f}）"
+
+    off = [r for r in R if r.get("official_keep_rate")]
+    off_s = f"{float(off[-1]['official_keep_rate']):.2f}%（{off[-1]['date']}）" if off else "—"
+    t = fnum(cur.get("twse_ratio"))
+    alerts = []
+    for lv in (125, 130, 135):
+        if t < lv:
+            alerts.append(f"⚠️ 上市融資維持率低於 **{lv}%**")
+            break
+    if t >= 180:
+        alerts.append("⚠️ 上市融資維持率高於 **180%**（歷史上之後一年表現最差的區間）")
+    sx, sxp = fnum(cur.get("sox")), fnum(prev.get("sox"))
+    if sx and sxp and sx / sxp - 1 <= -0.05:
+        alerts.append(f"⚠️ 費半前一晚大跌 **{(sx / sxp - 1) * 100:.2f}%**")
+    lines = [
+        f"## {cur['date']} 大盤融資維持率",
+        "",
+        "| 項目 | 數值（較前一交易日） |",
+        "|---|---|",
+        f"| 上市（民間口徑） | {chg('twse_ratio')} |",
+        f"| 上櫃（民間口徑） | {chg('tpex_ratio')} |",
+        f"| 上市＋上櫃（民間口徑） | {chg('market_ratio')} |",
+        f"| 證交所官方整戶 | {off_s} |",
+        f"| 加權指數 | {chg('taiex', '', 2)} |",
+        f"| 費半（前一晚美股收盤） | {chg('sox', '', 2)} |",
+        "",
+    ]
+    lines += alerts or ["今天沒有觸發警示。"]
+    lines += ["", "圖表與回測：https://yiyunlai.github.io/stocking/margin/"]
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+    print("\n".join(lines))
+
+
 # ---------- build ----------
 def fnum(x):
     try:
@@ -602,6 +651,7 @@ def main():
     sub.add_parser("official")
     sub.add_parser("taiex")
     sub.add_parser("sox")
+    nt = sub.add_parser("notify"); nt.add_argument("--out", default="notify.md")
     sub.add_parser("build")
     a = ap.parse_args()
     if a.cmd == "backfill":
@@ -614,6 +664,8 @@ def main():
         cmd_taiex()
     elif a.cmd == "sox":
         cmd_sox()
+    elif a.cmd == "notify":
+        cmd_notify(a.out)
     else:
         cmd_build()
 

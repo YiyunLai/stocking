@@ -2,11 +2,15 @@ name: margin ratio daily
 
 on:
   schedule:
-    - cron: "40 14 * * 1-5"   # 台灣 22:40，證交所融資資料約 21:00 後公布
+    # 台灣 18:05、19:05 … 23:05（週一到週五），抓到當天資料後其餘幾次會直接跳過
+    - cron: "5 10-15 * * 1-5"
+    # 隔天 07:05 補抓（前一晚都沒抓到或 GitHub 排程延誤時）
+    - cron: "5 23 * * 0-4"
   workflow_dispatch:
 
 permissions:
   contents: write
+  issues: write
 
 concurrency:
   group: margin-ratio
@@ -17,22 +21,53 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - id: have
+        name: 今天已抓到就跳過
+        run: |
+          H=$(TZ=Asia/Taipei date +%H)
+          if [ "$H" -lt 12 ]; then D=$(TZ=Asia/Taipei date -d yesterday +%F); else D=$(TZ=Asia/Taipei date +%F); fi
+          echo "target=$D" >> "$GITHUB_OUTPUT"
+          if grep -q "^$D," "data/margin/raw/${D:0:4}.csv" 2>/dev/null; then echo "done=1" >> "$GITHUB_OUTPUT"; echo "$D 已有資料，跳過"; else echo "done=0" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/setup-python@v5
+        if: steps.have.outputs.done == '0'
         with:
           python-version: "3.11"
-      - run: pip install requests
-      - run: python scanner/margin_ratio.py update --days 7
-      - run: python scanner/margin_ratio.py official
-      - run: python scanner/margin_ratio.py taiex
-      - run: python scanner/margin_ratio.py sox
-      - run: python scanner/margin_ratio.py build
+      - if: steps.have.outputs.done == '0'
+        run: pip install requests
+      - if: steps.have.outputs.done == '0'
+        run: python scanner/margin_ratio.py update --days 7
+      - id: got
+        if: steps.have.outputs.done == '0'
+        name: 是否抓到目標日
+        run: |
+          D=${{ steps.have.outputs.target }}
+          if grep -q "^$D," "data/margin/raw/${D:0:4}.csv" 2>/dev/null; then echo "new=1" >> "$GITHUB_OUTPUT"; else echo "new=0" >> "$GITHUB_OUTPUT"; echo "$D 證交所尚未公布（或休市），下個整點再試"; fi
+      - if: steps.got.outputs.new == '1'
+        run: |
+          python scanner/margin_ratio.py official
+          python scanner/margin_ratio.py taiex
+          python scanner/margin_ratio.py sox
+          python scanner/margin_ratio.py build
+          python scanner/margin_ratio.py notify --out /tmp/notify.md
       - name: commit
+        if: steps.got.outputs.new == '1'
         run: |
           git config user.name bot
           git config user.email bot@example.com
           git add data/margin docs/margin
           git diff --staged --quiet && exit 0
-          git commit -m "margin ratio $(date +%F)"
+          git commit -m "margin ratio ${{ steps.have.outputs.target }}"
           git fetch origin main
-          git rebase -X theirs origin/main   # 衝突時以本次產生的資料為準（data/docs 由程式重建）
+          git rebase -X theirs origin/main
           git push
+      - name: 通知（GitHub Issue 留言）
+        if: steps.got.outputs.new == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          N=$(gh issue list --label margin-daily --state open --json number --jq '.[0].number')
+          if [ -z "$N" ]; then
+            gh label create margin-daily --color 2563eb --description "每日融資維持率通知" 2>/dev/null || true
+            N=$(gh issue create --title "📉 每日大盤融資維持率" --label margin-daily --body "每天抓到證交所資料後，會在這裡留言一次。按右上角 Subscribe 就會收到 GitHub 通知（Email／App）。" | grep -o '[0-9]*$')
+          fi
+          gh issue comment "$N" --body-file /tmp/notify.md
