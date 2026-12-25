@@ -1,10 +1,6 @@
 import json, os, time
 from datetime import datetime, timedelta
 import requests
-try:
-    from holdings import HOLDINGS
-except Exception:
-    HOLDINGS=[]
 
 KEY=os.environ.get('FUGLE_API_KEY','')
 BASE='https://api.fugle.tw/marketdata/v1.0/stock'
@@ -140,8 +136,8 @@ def count_unique(group):
     return len({s.get('代號') for _,_,items in group for s in items})
 
 def index(date,stocks):
-    foreign,trust,techg=category_groups(stocks); fcnt=count_unique(foreign); tcnt=count_unique(trust); techcnt=count_unique(techg); hcnt=len(HOLDINGS) if HOLDINGS else 0
-    return f'<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>台股籌碼日報</title><style>body{{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;background:#f5f5f5;color:#111827}}.wrap{{max-width:900px;margin:auto;padding:32px 16px}}.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}}a.card{{background:#fff;border:1px solid #e5e7eb;border-radius:16px;padding:20px 24px;text-decoration:none;color:#111827;display:block}}.top{{display:flex;align-items:center;justify-content:space-between;gap:12px}}.count{{font-size:28px;font-weight:900;color:#111827}}.count small{{font-size:14px;color:#6b7280;font-weight:600}}.desc{{color:#6b7280;margin-top:8px}}</style></head><body><div class="wrap"><h1>📊 台股籌碼日報</h1><p>每日盤後自動更新 · 分類清單 → 個股分析 · 最新資料 {date}</p><div class="grid"><a class="card" href="foreign.html"><div class="top"><h2>🔵 外資連買</h2><div class="count">{fcnt}<small> 檔</small></div></div><div class="desc">外資連買天數、5 日累計、技術轉強</div></a><a class="card" href="trust.html"><div class="top"><h2>🟣 投信連買</h2><div class="count">{tcnt}<small> 檔</small></div></div><div class="desc">投信連買天數、5 日累計、技術轉強</div></a><a class="card" href="technical.html"><div class="top"><h2>🔥 技術面很強</h2><div class="count">{techcnt}<small> 檔</small></div></div><div class="desc">強勢噴出、技術共振、低位啟動</div></a><a class="card" href="holdings.html"><div class="top"><h2>📋 我的持股追蹤</h2><div class="count">{hcnt}<small> 檔</small></div></div><div class="desc">成本、現價、損益、法人籌碼</div></a></div></div></body></html>'
+    foreign,trust,techg=category_groups(stocks); fcnt=count_unique(foreign); tcnt=count_unique(trust); techcnt=count_unique(techg)
+    return f'<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>台股籌碼日報</title><style>body{{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;background:#f5f5f5;color:#111827}}.wrap{{max-width:900px;margin:auto;padding:32px 16px}}.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}}a.card{{background:#fff;border:1px solid #e5e7eb;border-radius:16px;padding:20px 24px;text-decoration:none;color:#111827;display:block}}.top{{display:flex;align-items:center;justify-content:space-between;gap:12px}}.count{{font-size:28px;font-weight:900;color:#111827}}.count small{{font-size:14px;color:#6b7280;font-weight:600}}.desc{{color:#6b7280;margin-top:8px}}</style></head><body><div class="wrap"><h1>📊 台股籌碼日報</h1><p>每日盤後自動更新 · 分類清單 → 個股分析 · 最新資料 {date}</p><div class="grid"><a class="card" href="foreign.html"><div class="top"><h2>🔵 外資連買</h2><div class="count">{fcnt}<small> 檔</small></div></div><div class="desc">外資連買天數、5 日累計、技術轉強</div></a><a class="card" href="trust.html"><div class="top"><h2>🟣 投信連買</h2><div class="count">{tcnt}<small> 檔</small></div></div><div class="desc">投信連買天數、5 日累計、技術轉強</div></a><a class="card" href="technical.html"><div class="top"><h2>🔥 技術面很強</h2><div class="count">{techcnt}<small> 檔</small></div></div><div class="desc">強勢噴出、技術共振、低位啟動</div></a></div></div></body></html>'
 
 def main():
     p=latest_json()

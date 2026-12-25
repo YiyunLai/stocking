@@ -301,7 +301,6 @@ def index_page(date_str):
 <a href="foreign.html" style="background:#fff;border:1px solid #e5e7eb;border-radius:16px;padding:18px;text-decoration:none;color:#111827"><div style="font-size:24px;margin-bottom:8px">🔵</div><div style="font-size:18px;font-weight:900">外資連買</div><div style="font-size:12px;color:#6b7280;margin-top:4px">外資連買天數、5 日累計、技術轉強</div></a>
 <a href="trust.html" style="background:#fff;border:1px solid #e5e7eb;border-radius:16px;padding:18px;text-decoration:none;color:#111827"><div style="font-size:24px;margin-bottom:8px">🟣</div><div style="font-size:18px;font-weight:900">投信連買</div><div style="font-size:12px;color:#6b7280;margin-top:4px">投信連買天數、5 日累計、技術轉強</div></a>
 <a href="technical.html" style="background:#fff;border:1px solid #e5e7eb;border-radius:16px;padding:18px;text-decoration:none;color:#111827"><div style="font-size:24px;margin-bottom:8px">🔥</div><div style="font-size:18px;font-weight:900">技術面很強</div><div style="font-size:12px;color:#6b7280;margin-top:4px">強勢噴出、技術共振、低位啟動</div></a>
-<a href="holdings.html" style="background:#fff;border:1px solid #e5e7eb;border-radius:16px;padding:18px;text-decoration:none;color:#111827"><div style="font-size:24px;margin-bottom:8px">📋</div><div style="font-size:18px;font-weight:900">我的持股追蹤</div><div style="font-size:12px;color:#6b7280;margin-top:4px">成本、現價、損益、法人籌碼</div></a>
 </div><div style="background:#fff;border:1px solid #e5e7eb;border-radius:16px;padding:16px;font-size:13px;color:#6b7280">操作方式：先進入分類頁，查看各種分類與股票；再點個股，進入現行圖、技術分析、支撐壓力與籌碼分析。</div></div></body></html>"""
 
 

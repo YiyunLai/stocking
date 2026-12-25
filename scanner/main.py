@@ -2,15 +2,11 @@ import csv
 import io
 import json
 import os
-import sys
 import time
 from datetime import datetime, timedelta
 
 import pandas as pd
 import requests
-
-sys.path.insert(0, os.path.dirname(__file__))
-from holdings import HOLDINGS
 
 HEADERS = {"User-Agent": "Mozilla/5.0"}
 FUGLE_API_KEY = os.environ.get("FUGLE_API_KEY", "")
@@ -405,48 +401,6 @@ def make_dashboard_page(stocks, date_str, mode):
 </div></body></html>"""
 
 
-def make_holdings_page(price_map, inst_map, date_str):
-    y, m, d = date_str[:4], date_str[4:6], date_str[6:]
-    groups = []
-    for h in HOLDINGS:
-        if h["group"] not in groups:
-            groups.append(h["group"])
-
-    def color(v):
-        return "#e34948" if v > 0 else ("#1baf7a" if v < 0 else "#888")
-
-    sections = ""
-    pnl_list, up, dn, total = [], 0, 0, 0
-    for h in HOLDINGS:
-        p = price_map.get(h["code"])
-        if p:
-            total += 1
-            up += 1 if p["chg"] > 0 else 0
-            dn += 1 if p["chg"] < 0 else 0
-            pnl_list.append((p["price"] - h["cost"]) / h["cost"] * 100)
-    avg_pnl = sum(pnl_list) / len(pnl_list) if pnl_list else 0
-
-    for group in groups:
-        rows = ""
-        for h in [x for x in HOLDINGS if x["group"] == group]:
-            p = price_map.get(h["code"])
-            if not p:
-                rows += f'<tr><td style="padding:8px 6px;font-weight:500">{h["code"]}<br><span style="font-size:11px;color:#888">{h["name"]}</span></td><td colspan="5" style="font-size:12px;color:#888">資料暫無</td></tr>'
-                continue
-            pnl = (p["price"] - h["cost"]) / h["cost"] * 100
-            f, t = inst_map.get(h["code"], {}).get("foreign", 0), inst_map.get(h["code"], {}).get("trust", 0)
-            chip = "⭐ 雙買" if f > 0 and t > 0 else (f"外資 +{f}" if f > 0 else (f"投信 +{t}" if t > 0 else "—"))
-            rows += f"""<tr style="border-bottom:1px solid #eee">
-<td style="padding:8px 6px;font-weight:500">{h['code']}<br><span style="font-size:11px;color:#888">{h['name']}</span></td>
-<td style="padding:8px 6px;text-align:right;color:#888">{h['cost']:.1f}</td><td style="padding:8px 6px;text-align:right;font-weight:500">{p['price']:.2f}</td>
-<td style="padding:8px 6px;text-align:right;color:{color(p['chg'])}">{p['chg']:+.2f}<br><span style="font-size:10px">{p['chg_pct']:+.2f}%</span></td>
-<td style="padding:8px 6px;text-align:right;font-weight:500;color:{color(pnl)}">{pnl:+.1f}%</td><td style="padding:8px 6px;font-size:11px">{chip}</td></tr>"""
-        sections += f'<div style="margin-bottom:24px"><div style="font-size:13px;font-weight:600;margin:1rem 0 8px;padding-left:8px;border-left:3px solid #1a1a1a">{group}</div><table style="width:100%;border-collapse:collapse;font-size:13px;background:#fff"><thead><tr style="border-bottom:1px solid #ddd;color:#888"><th style="padding:7px 6px;text-align:left">代號/名稱</th><th style="padding:7px 6px;text-align:right">成本</th><th style="padding:7px 6px;text-align:right">現價</th><th style="padding:7px 6px;text-align:right">今日漲跌</th><th style="padding:7px 6px;text-align:right">損益%</th><th style="padding:7px 6px">今日籌碼</th></tr></thead><tbody>{rows}</tbody></table></div>'
-
-    summary = f'<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:1.5rem"><div style="background:#fff;border-radius:12px;padding:12px 14px">持股數<br><b>{total} 檔</b></div><div style="background:#fff;border-radius:12px;padding:12px 14px">平均損益<br><b style="color:{color(avg_pnl)}">{avg_pnl:+.1f}%</b></div><div style="background:#fff;border-radius:12px;padding:12px 14px">今日上漲<br><b style="color:#e34948">{up} 檔</b></div><div style="background:#fff;border-radius:12px;padding:12px 14px">今日下跌<br><b style="color:#1baf7a">{dn} 檔</b></div></div>'
-    return f'<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>持股追蹤 {y}/{m}/{d}</title></head><body style="font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;background:#f5f5f5;color:#1a1a1a;margin:0;padding:0"><div style="max-width:900px;margin:0 auto;padding:24px 16px 60px"><div style="display:flex;align-items:baseline;gap:12px;margin-bottom:20px;border-bottom:2px solid #1a1a1a;padding-bottom:12px"><div style="font-size:22px;font-weight:700">📋 持股追蹤</div><div style="font-size:13px;color:#888">{y}/{m}/{d} 盤後 · <a href="index.html" style="color:#888">← 回首頁</a></div></div>{summary}{sections}</div></body></html>'
-
-
 def make_index_html(docs_dir):
     reports_dir = os.path.join(docs_dir, "reports")
     files = sorted([f for f in os.listdir(reports_dir) if f.endswith(".html")], reverse=True) if os.path.exists(reports_dir) else []
@@ -460,10 +414,9 @@ def make_index_html(docs_dir):
         ("foreign.html", "🔵", "外資連買", "外資連續買超、5 日累計偏多"),
         ("trust.html", "🟣", "投信連買", "投信連續買超、法人籌碼穩定"),
         ("technical.html", "🔥", "技術面很強", "均線、KD、MACD、布林、爆量長紅"),
-        ("holdings.html", "📋", "我的持股追蹤", "成本、現價、損益、法人買賣超"),
     ]
     btn_html = "".join([f'<a href="{href}" style="background:#fff;border:1px solid #e5e5e5;border-radius:14px;padding:18px;text-decoration:none;color:#1a1a1a;box-shadow:0 1px 4px rgba(0,0,0,.04)"><div style="font-size:22px;margin-bottom:8px">{emoji}</div><div style="font-size:17px;font-weight:700">{title}</div><div style="font-size:12px;color:#888;margin-top:4px">{desc}</div></a>' for href, emoji, title, desc in buttons])
-    return f'<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>台股籌碼日報</title></head><body style="font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;background:#f5f5f5;margin:0;padding:0;color:#1a1a1a"><div style="max-width:760px;margin:0 auto;padding:32px 16px 60px"><div style="font-size:24px;font-weight:700;margin-bottom:6px">📊 台股籌碼日報</div><div style="font-size:13px;color:#888;margin-bottom:24px">每日盤後自動更新 · 外資 / 投信 / 技術面 / 持股追蹤</div><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px;margin-bottom:28px">{btn_html}</div><div style="background:#fff;border-radius:14px;border:1px solid #e5e5e5;padding:16px"><div style="font-size:14px;font-weight:700;margin-bottom:10px">歷史報告</div><ul style="list-style:none;padding:0;margin:0">{items}</ul></div></div></body></html>'
+    return f'<!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>台股籌碼日報</title></head><body style="font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;background:#f5f5f5;margin:0;padding:0;color:#1a1a1a"><div style="max-width:760px;margin:0 auto;padding:32px 16px 60px"><div style="font-size:24px;font-weight:700;margin-bottom:6px">📊 台股籌碼日報</div><div style="font-size:13px;color:#888;margin-bottom:24px">每日盤後自動更新 · 外資 / 投信 / 技術面</div><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px;margin-bottom:28px">{btn_html}</div><div style="background:#fff;border-radius:14px;border:1px solid #e5e5e5;padding:16px"><div style="font-size:14px;font-weight:700;margin-bottom:10px">歷史報告</div><ul style="list-style:none;padding:0;margin:0">{items}</ul></div></div></body></html>'
 
 
 def make_csv(stocks):
@@ -483,21 +436,12 @@ def main():
     os.makedirs(data_dir, exist_ok=True)
     os.makedirs(reports_dir, exist_ok=True)
 
-    stocks, date_used, daily_inst = build_full_data(n_days=6)
+    stocks, date_used, _ = build_full_data(n_days=6)
     if not stocks:
         print("❌ 無資料，結束。")
         return
 
     ymd = date_used
-    today_price_map = fetch_price(date_used)
-
-    today_inst_map = {}
-    today_df = daily_inst.get(date_used)
-    if today_df is not None:
-        for _, row in today_df.iterrows():
-            code = str(row.get("證券代號", "")).strip()
-            f, t, _ = calc_institutional_row(row)
-            today_inst_map[code] = {"foreign": f, "trust": t}
 
     with open(os.path.join(reports_dir, f"{ymd}.html"), "w", encoding="utf-8") as f:
         f.write(make_dashboard_page(stocks, ymd, "report"))
@@ -509,7 +453,6 @@ def main():
         "foreign.html": make_dashboard_page(stocks, ymd, "foreign"),
         "trust.html": make_dashboard_page(stocks, ymd, "trust"),
         "technical.html": make_dashboard_page(stocks, ymd, "technical"),
-        "holdings.html": make_holdings_page(today_price_map, today_inst_map, ymd),
         "index.html": make_index_html(docs_dir),
     }
     for name, html in pages.items():
