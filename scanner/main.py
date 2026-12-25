@@ -9,10 +9,9 @@ from datetime import datetime, timedelta
 import pandas as pd
 import requests
 
+import fugle
+
 HEADERS = {"User-Agent": "Mozilla/5.0"}
-FUGLE_API_KEY = os.environ.get("FUGLE_API_KEY", "")
-FUGLE_BASE = "https://api.fugle.tw/marketdata/v1.0/stock"
-FUGLE_HEADERS = {"X-API-KEY": FUGLE_API_KEY}
 
 
 def parse_int(v):
@@ -122,26 +121,9 @@ def fetch_price(date_str):
     return price_map
 
 
-def fugle_get(path, params=None):
-    if not FUGLE_API_KEY:
-        return None
-    try:
-        r = requests.get(f"{FUGLE_BASE}{path}", headers=FUGLE_HEADERS, params=params or {}, timeout=15)
-        return r.json() if r.status_code == 200 else None
-    except Exception:
-        return None
-
-
 def fetch_candles(code, days=130):
-    today = datetime.today()
-    data = fugle_get(f"/historical/candles/{code}", {
-        "from": (today - timedelta(days=days)).strftime("%Y-%m-%d"),
-        "to": today.strftime("%Y-%m-%d"),
-        "timeframe": "D",
-        "fields": "open,high,low,close,volume",
-        "sort": "asc",
-    })
-    rows = data.get("data", []) if data else []
+    since = (datetime.today() - timedelta(days=days)).strftime("%Y-%m-%d")
+    rows = [c for c in fugle.daily_candles(code) if c["date"][:10] >= since]
     return rows if len(rows) >= 25 else None
 
 
@@ -301,11 +283,9 @@ def build_full_data(n_days=6):
 
     print(f"📊 補技術面：{len(stocks)} 檔")
     for i, s in enumerate(stocks):
-        if FUGLE_API_KEY:
-            tech = analyze_technical(s["代號"], s["漲跌%"])
-            if tech:
-                s.update(tech)
-            time.sleep(0.35)
+        tech = analyze_technical(s["代號"], s["漲跌%"])
+        if tech:
+            s.update(tech)
 
         tags = [k for k in ["均線多頭", "KD黃金交叉", "MACD翻多", "布林突破", "爆量長紅"] if s.get(k) == "是"]
         s["技術面標籤"] = "、".join(tags) if tags else "—"
@@ -318,6 +298,7 @@ def build_full_data(n_days=6):
         if (i + 1) % 10 == 0:
             print(f"  進度 {i+1}/{len(stocks)}")
 
+    fugle.report()
     order = {"雙主力連買": 0, "外資連買": 1, "投信連買": 2}
     stocks.sort(key=lambda s: (order.get(s["籌碼類型"], 9), -(s["外資連買天數"] + s["投信連買天數"])))
     return stocks, date_used, daily_inst

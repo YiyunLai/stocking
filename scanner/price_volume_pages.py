@@ -1,10 +1,6 @@
-import json, os, time
-from datetime import datetime, timedelta
-import requests
+import json, os
+import fugle
 
-KEY=os.environ.get('FUGLE_API_KEY','')
-BASE='https://api.fugle.tw/marketdata/v1.0/stock'
-HEAD={'X-API-KEY':KEY}
 ROOT=os.path.abspath(os.path.join(os.path.dirname(__file__),'..'))
 DOCS=os.path.join(ROOT,'docs')
 DATA=os.path.join(DOCS,'data')
@@ -17,14 +13,6 @@ def num(x):
 def latest_json():
     fs=sorted([f for f in os.listdir(DATA) if f.endswith('.json')]) if os.path.exists(DATA) else []
     return os.path.join(DATA,fs[-1]) if fs else None
-
-def candles(code):
-    if not KEY: return []
-    today=datetime.today()
-    try:
-        r=requests.get(BASE+f'/historical/candles/{code}',headers=HEAD,params={'from':(today-timedelta(days=190)).strftime('%Y-%m-%d'),'to':today.strftime('%Y-%m-%d'),'timeframe':'D','fields':'open,high,low,close,volume','sort':'asc'},timeout=15)
-        return r.json().get('data',[]) if r.status_code==200 else []
-    except Exception: return []
 
 def ret(cs,days):
     if not cs: return 0
@@ -146,9 +134,9 @@ def main():
     with open(p,encoding='utf-8') as f: stocks=json.load(f)
     os.makedirs(STOCKS,exist_ok=True)
     for s in stocks:
-        cs=candles(s.get('代號'))
+        cs=fugle.daily_candles(s.get('代號'))
         with open(os.path.join(STOCKS,f'{s.get("代號")}.html'),'w',encoding='utf-8') as f: f.write(stock_page(s,cs,date))
-        if KEY: time.sleep(.12)
+    fugle.report()
     pages=make_pages(stocks,date); pages['index.html']=index(date,stocks)
     for name,html in pages.items():
         with open(os.path.join(DOCS,name),'w',encoding='utf-8') as f: f.write(html)
