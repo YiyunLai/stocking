@@ -2,6 +2,7 @@ import csv
 import io
 import json
 import os
+import re
 import time
 from datetime import datetime, timedelta
 
@@ -76,6 +77,13 @@ def fetch_institutional(date_str):
         return None, None
 
 
+def signed_change(sign, diff):
+    """證交所的「漲跌價差」沒有正負號，方向在「漲跌(+/-)」欄（內容是 HTML，例如 <p style= color:green>-</p>）。"""
+    mark = re.sub(r"<[^>]*>", "", str(sign)).strip()
+    value = abs(parse_float(diff))
+    return -value if mark == "-" else value
+
+
 def fetch_price(date_str):
     url = f"https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?response=json&date={date_str}&type=ALL"
     try:
@@ -92,16 +100,16 @@ def fetch_price(date_str):
     for table in data.get("tables", []):
         fields = table.get("fields", []) if isinstance(table, dict) else []
         rows = table.get("data", []) if isinstance(table, dict) else []
-        needed = ["證券代號", "證券名稱", "收盤價", "漲跌價差"]
+        needed = ["證券代號", "證券名稱", "收盤價", "漲跌(+/-)", "漲跌價差"]
         if not all(x in fields for x in needed):
             continue
-        ci, ni, pi, di = [fields.index(x) for x in needed]
+        ci, ni, pi, si, di = [fields.index(x) for x in needed]
         for row in rows:
             code = str(row[ci]).strip()
             if len(code) != 4:
                 continue
             price = parse_float(row[pi])
-            chg = parse_float(row[di])
+            chg = signed_change(row[si], row[di])
             if price <= 0:
                 continue
             price_map[code] = {
