@@ -46,11 +46,20 @@ def net_lots(row, buy_kw, sell_kw, net_kw):
     return (pick(row, buy_kw) - pick(row, sell_kw)) // 1000
 
 
+def exact_lots(row, name):
+    """用完整欄名取值。「自營商」不能用關鍵字找，會先對到「外陸資…(不含外資自營商)」。"""
+    for col in row.index:
+        if norm(col) == name:
+            return parse_int(row[col]) // 1000
+    raise KeyError(f"證交所三大法人表找不到欄位：{name}")
+
+
 def calc_institutional_row(row):
     foreign = net_lots(row, ["外陸資", "買進"], ["外陸資", "賣出"], ["外陸資", "買賣超"])
     trust = net_lots(row, ["投信", "買進"], ["投信", "賣出"], ["投信", "買賣超"])
-    dealer = net_lots(row, ["自營商", "買進"], ["自營商", "賣出"], ["自營商", "買賣超"])
-    return foreign, trust, dealer
+    dealer = exact_lots(row, "自營商買賣超股數")
+    total = exact_lots(row, "三大法人買賣超股數")
+    return foreign, trust, dealer, total
 
 
 def get_trading_days(n=10):
@@ -228,8 +237,8 @@ def build_full_data(n_days=6):
             code = str(row.get("證券代號", "")).strip()
             if len(code) != 4:
                 continue
-            f, t, d = calc_institutional_row(row)
-            inst_history.setdefault(code, {})[day] = {"f": f, "t": t, "d": d}
+            f, t, d, total = calc_institutional_row(row)
+            inst_history.setdefault(code, {})[day] = {"f": f, "t": t, "d": d, "total": total}
 
     stocks = []
     for _, row in daily_inst[date_used].iterrows():
@@ -238,7 +247,7 @@ def build_full_data(n_days=6):
             continue
 
         hist = inst_history.get(code, {})
-        today = hist.get(date_used, {"f": 0, "t": 0, "d": 0})
+        today = hist.get(date_used, {"f": 0, "t": 0, "d": 0, "total": 0})
         f_consec = 0
         for day in sorted_days:
             if hist.get(day, {}).get("f", 0) > 0:
@@ -269,7 +278,7 @@ def build_full_data(n_days=6):
             "外資今日(張)": today["f"],
             "投信今日(張)": today["t"],
             "自營今日(張)": today["d"],
-            "三大法人合計(張)": today["f"] + today["t"] + today["d"],
+            "三大法人合計(張)": today["total"],
             "外資連買天數": f_consec,
             "投信連買天數": t_consec,
             "外資5日累計(張)": sum(hist.get(x, {}).get("f", 0) for x in five),

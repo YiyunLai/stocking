@@ -53,11 +53,13 @@ def enrich(stocks):
     for d in days(8):
         fields, rows=fetch(d)
         if not rows: continue
+        total_col=[norm(c) for c in fields].index('三大法人買賣超股數')
         for row in rows:
             code=str(row[0]).strip()
             if len(code)!=4: continue
-            f=lots(row,fields,'外陸資'); t=lots(row,fields,'投信'); de=lots(row,fields,'自營商')
-            hist.setdefault(code,[]).append({'f':f,'t':t,'a':f+t+de})
+            f=lots(row,fields,'外陸資'); t=lots(row,fields,'投信')
+            a=to_int(row[total_col])//1000
+            hist.setdefault(code,[]).append({'f':f,'t':t,'a':a})
         time.sleep(.25)
     for s in stocks:
         hs=hist.get(str(s.get('代號')),[])
